@@ -13,6 +13,16 @@
 - 快捷指令系统
 - 远程桌面快捷方式
 
+## [0.8.0] - 2026-10-26
+
+### Added
+
+- ✨ **搜索文件和快捷方式**：Ctrl+空格 可搜索已配置目录中的文件和快捷方式，只看该目录下一层。回车打开文件夹；对文件会在资源管理器中定位并选中；对快捷方式会直接启动
+
+### Changed
+
+- ♻️ **启动项**：Alt+1 / Alt+2 / Alt+3 也可以把选中的文件交给对应程序打开
+
 ## [0.7.2] - 2026-10-23
 
 ### Fixed
@@ -301,7 +311,8 @@
 
 ---
 
-[Unreleased]: https://github.com/yourusername/ytools/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/yourusername/ytools/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/yourusername/ytools/releases/tag/v0.8.0
 [0.7.2]: https://github.com/yourusername/ytools/releases/tag/v0.7.2
 [0.7.1]: https://github.com/yourusername/ytools/releases/tag/v0.7.1
 [0.7.0]: https://github.com/yourusername/ytools/releases/tag/v0.7.0

@@ -26,14 +26,11 @@ pub fn inspect_launcher(path: String) -> Result<LauncherInfo, String> {
     })
 }
 
-/// 用 exe 打开目录。目录作为第一个参数传给程序。
+/// 用 exe 打开目录或文件。路径作为第一个参数传给程序。
 #[tauri::command]
 pub fn open_with_launcher(exe_path: String, folder_path: String) -> Result<(), String> {
     validate_program(&exe_path)?;
-    crate::system::validate_existing_directory(&folder_path)?;
-    if !Path::new(&folder_path).is_dir() {
-        return Err(format!("不是目录: {folder_path}"));
-    }
+    crate::system::validate_existing_path(&folder_path)?;
 
     std::process::Command::new(&exe_path)
         .arg(&folder_path)

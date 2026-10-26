@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { 
   NCard, NInput, NList, NListItem, NEmpty, NSpace, NTag, NIcon, NText, useThemeVars, useMessage
 } from 'naive-ui'
-import { SearchOutline, FolderOutline } from '@vicons/ionicons5'
+import { SearchOutline, FolderOutline, DocumentTextOutline, LinkOutline } from '@vicons/ionicons5'
 import { getLaunchers, getSearchDirectories, type LauncherConfig } from '../utils/configStore'
 import { useTheme } from '../composables/useTheme'
 import { ACCENT } from '../constants/theme'
@@ -34,11 +34,15 @@ const isOpening = ref(false)
 const hasSearchDirectories = ref(true)
 const resultRefs = ref<HTMLElement[]>([])
 const launchers = ref<LauncherConfig[]>([])
+let searchToken = 0
+let searchTimer: number | null = null
 
 // 搜索函数
 async function performSearch(searchQuery: string) {
+  const token = ++searchToken
   try {
     const directories = await getSearchDirectories()
+    if (token !== searchToken) return
     
     if (directories.length === 0) {
       hasSearchDirectories.value = false
@@ -49,13 +53,16 @@ async function performSearch(searchQuery: string) {
     
     hasSearchDirectories.value = true
     
-    searchResults.value = await invoke<WorkspaceHit[]>('search_workspaces', { 
+    const results = await invoke<WorkspaceHit[]>('search_workspaces', { 
       query: searchQuery || '',
       directories
     })
+    if (token !== searchToken) return
+    searchResults.value = results
     selectedIndex.value = 0
     resultRefs.value = []
   } catch {
+    if (token !== searchToken) return
     searchResults.value = []
     resultRefs.value = []
   }
@@ -115,17 +122,24 @@ function launcherSlot(event: KeyboardEvent): number | null {
   }
 }
 
-// 打开文件夹
-async function openFolder(hit: WorkspaceHit) {
+// 文件夹直接打开；文件在资源管理器中选中；快捷方式启动目标
+async function openHit(hit: WorkspaceHit) {
   if (isOpening.value) return
   isOpening.value = true
   try {
     await currentWindow.hide().catch(() => {})
+    if (hit.kind === 'shortcut') {
+      await invoke('open_shortcut', { path: hit.path })
+    } else if (hit.kind === 'file') {
+      await invoke('reveal_path', { path: hit.path })
+    } else {
+      await invoke('open_directory', { path: hit.path })
+    }
     query.value = ''
     searchResults.value = []
-    await invoke('open_directory', { path: hit.path })
-  } catch {
-    await currentWindow.hide().catch(() => {})
+  } catch (err) {
+    await currentWindow.show().catch(() => {})
+    message.error(errorText(err, '打开失败'))
   }
   finally {
     setTimeout(() => {
@@ -134,9 +148,18 @@ async function openFolder(hit: WorkspaceHit) {
   }
 }
 
-// 处理输入
+// 处理输入。稍等一拍，避免每敲一个字都重新列举目录
 function handleInput() {
-  performSearch(query.value)
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+  }
+  if (!query.value) {
+    performSearch('')
+    return
+  }
+  searchTimer = window.setTimeout(() => {
+    performSearch(query.value)
+  }, 120)
 }
 
 // 处理键盘事件
@@ -168,7 +191,7 @@ async function handleKeydown(e: KeyboardEvent) {
   } else if (e.key === 'Enter') {
     e.preventDefault()
     if (searchResults.value.length > 0 && searchResults.value[selectedIndex.value]) {
-      await openFolder(searchResults.value[selectedIndex.value])
+      await openHit(searchResults.value[selectedIndex.value])
     }
   }
 }
@@ -193,7 +216,7 @@ function selectItem(index: number) {
 // 点击项目
 async function clickItem(index: number) {
   if (index >= 0 && index < searchResults.value.length) {
-    await openFolder(searchResults.value[index])
+    await openHit(searchResults.value[index])
   }
 }
 
@@ -237,6 +260,9 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+  }
   document.removeEventListener('keydown', handleKeydown, { capture: true } as AddEventListenerOptions)
 })
 </script>
@@ -253,7 +279,7 @@ onUnmounted(() => {
         <NInput
           ref="searchInput"
           v-model:value="query"
-          placeholder="搜索工作区文件夹..."
+          placeholder="搜索文件夹、文件或快捷方式..."
           size="large"
           clearable
           @input="handleInput"
@@ -276,7 +302,7 @@ onUnmounted(() => {
           </template>
         </NEmpty>
         
-        <NEmpty v-else-if="searchResults.length === 0" description="未找到匹配的文件夹" />
+        <NEmpty v-else-if="searchResults.length === 0" description="未找到匹配的文件夹或文件" />
         
         <NList v-else hoverable clickable style="height: 100%; overflow-y: auto;">
           <NListItem
@@ -288,10 +314,18 @@ onUnmounted(() => {
             @mouseenter="selectItem(index)"
           >
             <template #prefix>
-              <NIcon size="24" :color="primaryColor"><FolderOutline /></NIcon>
+              <NIcon size="24" :color="primaryColor">
+                <LinkOutline v-if="result.kind === 'shortcut'" />
+                <DocumentTextOutline v-else-if="result.kind === 'file'" />
+                <FolderOutline v-else />
+              </NIcon>
             </template>
             <div class="result-main">
-              <NText class="result-name">{{ result.name }}</NText>
+              <div class="result-title">
+                <NText class="result-name">{{ result.name }}</NText>
+                <NText v-if="result.kind === 'file'" depth="3" class="result-kind">文件</NText>
+                <NText v-else-if="result.kind === 'shortcut'" depth="3" class="result-kind">快捷方式</NText>
+              </div>
               <NText depth="3" class="result-path" :title="result.path">{{ result.path }}</NText>
             </div>
           </NListItem>
@@ -307,7 +341,12 @@ onUnmounted(() => {
               </template>
               导航
             </NTag>
-            <NTag type="success" size="small" :bordered="false">
+            <NTag
+              type="success"
+              size="small"
+              :bordered="false"
+              title="文件夹直接打开；文件定位到所在目录并选中；快捷方式直接启动"
+            >
               <template #icon>
                 <span style="font-family: monospace">Enter</span>
               </template>
@@ -402,8 +441,23 @@ onUnmounted(() => {
   gap: 2px;
 }
 
+.result-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .result-name {
   line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-kind {
+  flex-shrink: 0;
+  font-size: 12px;
 }
 
 .result-path {

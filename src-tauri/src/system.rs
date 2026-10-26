@@ -116,6 +116,40 @@ pub(crate) fn validate_existing_directory(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 文件或目录必须存在，且路径里不能带 `..`
+pub(crate) fn validate_existing_path(path: &str) -> Result<(), String> {
+    let target = Path::new(path);
+    if has_parent_dir(target) {
+        return Err("不允许的路径".to_string());
+    }
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", path));
+    }
+    Ok(())
+}
+
+fn validate_existing_file(path: &str) -> Result<(), String> {
+    let file = Path::new(path);
+    if has_parent_dir(file) {
+        return Err("不允许的路径".to_string());
+    }
+    if !file.is_file() {
+        return Err(format!("文件不存在: {}", path));
+    }
+    Ok(())
+}
+
+pub(crate) fn is_shortcut_file(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let lower = ext.to_lowercase();
+            lower == "lnk" || lower == "url"
+        })
+        .unwrap_or(false)
+}
+
 /// 打开文件夹（使用系统文件管理器）
 #[tauri::command]
 pub fn open_directory(path: String) -> Result<(), String> {
@@ -143,6 +177,129 @@ pub fn open_directory(path: String) -> Result<(), String> {
             .arg(&path)
             .spawn()
             .map_err(|e| format!("打开目录失败: {}", e))?;
+    }
+
+    Ok(())
+}
+
+/// 在文件管理器中打开文件所在目录，并选中该文件。目录则直接打开。
+#[tauri::command]
+pub fn reveal_path(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if has_parent_dir(target) {
+        return Err("不允许的路径".to_string());
+    }
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", path));
+    }
+    if target.is_dir() {
+        return open_directory(path);
+    }
+    reveal_file(&path)
+}
+
+/// 启动快捷方式。`.lnk` 会打开它指向的目标，`.url` 会打开对应地址。
+#[tauri::command]
+pub fn open_shortcut(path: String) -> Result<(), String> {
+    validate_existing_file(&path)?;
+    if !is_shortcut_file(&path) {
+        return Err("不是快捷方式".to_string());
+    }
+    launch_path(&path)
+}
+
+fn reveal_file(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer 自己解析 /select, 参数，路径里的空格必须留在同一段里
+        let arg = format!("/select,\"{}\"", path.replace('"', ""));
+        std::process::Command::new("explorer")
+            .raw_arg(arg)
+            .spawn()
+            .map_err(|e| format!("定位文件失败: {}", e))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", path])
+            .spawn()
+            .map_err(|e| format!("定位文件失败: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let parent = Path::new(path)
+            .parent()
+            .map(|parent| parent.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string());
+        std::process::Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .map_err(|e| format!("定位文件失败: {}", e))?;
+    }
+
+    Ok(())
+}
+
+fn launch_path(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut core::ffi::c_void,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show_cmd: i32,
+            ) -> isize;
+        }
+
+        fn wide(value: &str) -> Vec<u16> {
+            OsStr::new(value)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        }
+
+        let file = wide(path);
+        let operation = wide("open");
+        // 大于 32 表示成功，见 ShellExecute 的返回值约定
+        let code = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if code <= 32 {
+            return Err(format!("打开快捷方式失败: {code}"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开快捷方式失败: {}", e))?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开快捷方式失败: {}", e))?;
     }
 
     Ok(())
@@ -393,5 +550,27 @@ mod tests {
     fn accept_existing_directory() {
         let dir = tempfile::tempdir().unwrap();
         assert!(validate_existing_directory(&dir.path().to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn reject_reveal_parent_path() {
+        let err = super::reveal_path("..\\secret.txt".to_string()).unwrap_err();
+        assert!(err.contains("不允许"));
+    }
+
+    #[test]
+    fn reject_shortcut_that_is_not_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, "a").unwrap();
+        let err = super::open_shortcut(file.to_string_lossy().to_string()).unwrap_err();
+        assert!(err.contains("快捷方式"));
+    }
+
+    #[test]
+    fn detect_shortcut_extension() {
+        assert!(super::is_shortcut_file(r"C:\tools\editor.lnk"));
+        assert!(super::is_shortcut_file(r"C:\tools\site.URL"));
+        assert!(!super::is_shortcut_file(r"C:\tools\note.txt"));
     }
 }

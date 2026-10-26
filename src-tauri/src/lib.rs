@@ -5,7 +5,7 @@
 //! - search: 搜索算法和工作区搜索
 //! - shortcuts: 快捷键解析和管理
 //! - system: 系统集成（托盘、窗口、目录打开）
-//! - launcher: 用指定程序打开工作区目录
+//! - launcher: 用指定程序打开工作区目录或文件
 
 mod launcher;
 mod notes;
@@ -17,7 +17,7 @@ pub use launcher::{inspect_launcher, open_with_launcher};
 pub use notes::{create_note, import_note, read_note, save_note};
 pub use search::search_workspaces;
 pub use shortcuts::update_global_shortcuts;
-pub use system::open_directory;
+pub use system::{open_directory, open_shortcut, reveal_path};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -37,6 +37,8 @@ pub fn run() {
             import_note,
             create_note,
             open_directory,
+            reveal_path,
+            open_shortcut,
             inspect_launcher,
             open_with_launcher,
             update_global_shortcuts
