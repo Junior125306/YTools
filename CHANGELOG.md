@@ -13,6 +13,16 @@
 - 快捷指令系统
 - 远程桌面快捷方式
 
+## [0.9.0] - 2026-11-11
+
+### Added
+
+- ✨ **编辑器行号**：笔记左侧显示行号，当前行同步高亮
+
+### Fixed
+
+- 🐛 **切换笔记撤销**：切换标签后按 Ctrl+Z 不再把上一篇笔记的内容撤进当前篇
+
 ## [0.8.0] - 2026-10-26
 
 ### Added
@@ -311,7 +321,8 @@
 
 ---
 
-[Unreleased]: https://github.com/yourusername/ytools/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/yourusername/ytools/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/yourusername/ytools/releases/tag/v0.9.0
 [0.8.0]: https://github.com/yourusername/ytools/releases/tag/v0.8.0
 [0.7.2]: https://github.com/yourusername/ytools/releases/tag/v0.7.2
 [0.7.1]: https://github.com/yourusername/ytools/releases/tag/v0.7.1

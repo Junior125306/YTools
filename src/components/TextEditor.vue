@@ -19,7 +19,14 @@
 import { ref, watch, computed, onMounted, onUnmounted } from 'vue';
 import { NIcon, NSpin } from 'naive-ui';
 import { CheckmarkCircleOutline, CloseCircleOutline } from '@vicons/ionicons5';
-import { EditorView, keymap, highlightActiveLine, placeholder as cmPlaceholder } from '@codemirror/view';
+import {
+  EditorView,
+  keymap,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  lineNumbers,
+  placeholder as cmPlaceholder,
+} from '@codemirror/view';
 import { EditorState, Compartment } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches, search, searchPanelOpen, closeSearchPanel } from '@codemirror/search';
@@ -67,6 +74,7 @@ const lineHeight = ref(props.lineHeight);
 const showSaveStatus = ref(false);
 let hideTimer: number | null = null;
 let view: EditorView | null = null;
+let syncingFromProps = false;
 const appearance = new Compartment();
 const highlighting = new Compartment();
 
@@ -117,7 +125,7 @@ function buildAppearance() {
         overflow: 'auto',
       },
       '.cm-content': {
-        padding: '16px 12px',
+        padding: '16px 12px 16px 8px',
         caretColor: colors.caret,
         color: colors.text,
       },
@@ -130,13 +138,21 @@ function buildAppearance() {
       '.cm-gutters': {
         backgroundColor: 'transparent',
         border: 'none',
+        borderRight: isDark.value
+          ? '1px solid rgba(148, 163, 184, 0.16)'
+          : '1px solid rgba(120, 113, 108, 0.16)',
         color: colors.muted,
+      },
+      '.cm-lineNumbers .cm-gutterElement': {
+        minWidth: '2.4em',
+        padding: '0 8px 0 10px',
+        textAlign: 'right',
       },
       '.cm-activeLine': {
         backgroundColor: isDark.value ? 'rgba(13, 148, 136, 0.12)' : 'rgba(13, 148, 136, 0.08)',
       },
       '.cm-activeLineGutter': {
-        backgroundColor: 'transparent',
+        backgroundColor: isDark.value ? 'rgba(13, 148, 136, 0.12)' : 'rgba(13, 148, 136, 0.08)',
         color: colors.text,
       },
       '&.cm-focused': {
@@ -168,15 +184,17 @@ function getDoc(): string {
   return view?.state.doc.toString() ?? '';
 }
 
+/** 外部同步（切标签、加载笔记）时重建状态，清空撤销栈，避免 Ctrl+Z 把上一篇内容撤进当前篇 */
 function syncFromProps(text: string) {
   if (!view || getDoc() === text) return;
-  view.dispatch({
-    changes: {
-      from: 0,
-      to: view.state.doc.length,
-      insert: text,
-    },
-  });
+  const hadFocus = view.hasFocus;
+  syncingFromProps = true;
+  try {
+    view.setState(createEditorState(text));
+  } finally {
+    syncingFromProps = false;
+  }
+  if (hadFocus) view.focus();
 }
 
 watch(() => props.saveStatus, (newStatus) => {
@@ -305,71 +323,78 @@ defineExpose({
   closeSearch,
 });
 
+function createEditorState(doc: string) {
+  return EditorState.create({
+    doc,
+    extensions: [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      history(),
+      markdown(),
+      highlighting.of(buildHighlight()),
+      search(),
+      EditorView.lineWrapping,
+      cmPlaceholder(props.placeholder),
+      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      appearance.of(buildAppearance()),
+      EditorView.domEventHandlers({
+        paste(event, editor) {
+          const clipboard = event.clipboardData?.getData('text/plain') ?? '';
+          if (!clipboard.trim()) return false;
+          const { from, to } = editor.state.selection.main;
+          const leftover =
+            editor.state.sliceDoc(0, from) +
+            editor.state.sliceDoc(to, editor.state.doc.length);
+          if (leftover.trim() !== '') return false;
+          const parsed = parseStandaloneJson(clipboard);
+          if (!parsed) return false;
+          event.preventDefault();
+          editor.dispatch({
+            changes: {
+              from: 0,
+              to: editor.state.doc.length,
+              insert: formatJsonValue(parsed),
+            },
+            userEvent: 'input.paste',
+          });
+          return true;
+        },
+      }),
+      EditorView.updateListener.of((update) => {
+        if (syncingFromProps) return;
+        if (update.docChanged) {
+          const value = update.state.doc.toString();
+          emit('update:modelValue', value);
+          emit('change', value);
+        }
+        const isFormat = update.transactions.some((tr) =>
+          tr.isUserEvent('input.format.json')
+        );
+        if (isFormat) return;
+        const pasted = update.transactions.some((tr) => tr.isUserEvent('input.paste'));
+        let replacedWholeDoc = false;
+        update.changes.iterChanges((fromA, toA) => {
+          if (fromA === 0 && toA === update.startState.doc.length) {
+            replacedWholeDoc = true;
+          }
+        });
+        if (pasted || replacedWholeDoc) {
+          queueMicrotask(() => formatPastedJson(update.view));
+        }
+      }),
+    ],
+  });
+}
+
 onMounted(() => {
   fontSize.value = props.fontSize;
   if (!editorHost.value) return;
 
   view = new EditorView({
     parent: editorHost.value,
-    state: EditorState.create({
-      doc: props.modelValue,
-      extensions: [
-        highlightActiveLine(),
-        highlightSelectionMatches(),
-        history(),
-        markdown(),
-        highlighting.of(buildHighlight()),
-        search(),
-        EditorView.lineWrapping,
-        cmPlaceholder(props.placeholder),
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-        appearance.of(buildAppearance()),
-        EditorView.domEventHandlers({
-          paste(event, editor) {
-            const clipboard = event.clipboardData?.getData('text/plain') ?? '';
-            if (!clipboard.trim()) return false;
-            const { from, to } = editor.state.selection.main;
-            const leftover =
-              editor.state.sliceDoc(0, from) +
-              editor.state.sliceDoc(to, editor.state.doc.length);
-            if (leftover.trim() !== '') return false;
-            const parsed = parseStandaloneJson(clipboard);
-            if (!parsed) return false;
-            event.preventDefault();
-            editor.dispatch({
-              changes: {
-                from: 0,
-                to: editor.state.doc.length,
-                insert: formatJsonValue(parsed),
-              },
-              userEvent: 'input.paste',
-            });
-            return true;
-          },
-        }),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
-            const value = update.state.doc.toString();
-            emit('update:modelValue', value);
-            emit('change', value);
-          }
-          const isFormat = update.transactions.some((tr) =>
-            tr.isUserEvent('input.format.json')
-          );
-          if (isFormat) return;
-          const pasted = update.transactions.some((tr) => tr.isUserEvent('input.paste'));
-          let replacedWholeDoc = false;
-          update.changes.iterChanges((fromA, toA) => {
-            if (fromA === 0 && toA === update.startState.doc.length) {
-              replacedWholeDoc = true;
-            }
-          });
-          if (pasted || replacedWholeDoc) {
-            queueMicrotask(() => formatPastedJson(update.view));
-          }
-        }),
-      ],
-    }),
+    state: createEditorState(props.modelValue),
   });
 });
 
