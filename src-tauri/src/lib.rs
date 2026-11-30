@@ -6,7 +6,9 @@
 //! - shortcuts: 快捷键解析和管理
 //! - system: 系统集成（托盘、窗口、目录打开）
 //! - launcher: 用指定程序打开工作区目录或文件
+//! - config: 用户目录 .ytools/config.json 的路径
 
+mod config;
 mod launcher;
 mod notes;
 mod search;
@@ -14,6 +16,7 @@ mod shortcuts;
 mod system;
 
 pub use launcher::{detect_shell_launchers, inspect_launcher, open_with_launcher};
+pub use config::config_store_path;
 pub use notes::{create_note, import_note, read_note, save_note};
 pub use search::search_workspaces;
 pub use shortcuts::update_global_shortcuts;
@@ -42,7 +45,8 @@ pub fn run() {
             inspect_launcher,
             open_with_launcher,
             detect_shell_launchers,
-            update_global_shortcuts
+            update_global_shortcuts,
+            config_store_path
         ])
         .setup(|app| {
             system::setup_tray(app)?;

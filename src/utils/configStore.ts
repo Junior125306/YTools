@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { Store } from '@tauri-apps/plugin-store';
 
 // 快捷键配置接口
@@ -56,13 +57,14 @@ const DEFAULT_CONFIG: AppConfig = {
   launchers: []
 };
 
-// 创建 store 实例（使用 Store.load 加载）
+// 配置文件在用户目录 .ytools/config.json，路径由 Rust 给出
 let store: Store | null = null;
 
 // 获取或创建 store 实例
 async function getStore(): Promise<Store> {
   if (!store) {
-    store = await Store.load('config.json', {
+    const configPath = await invoke<string>('config_store_path');
+    store = await Store.load(configPath, {
       defaults: DEFAULT_CONFIG as unknown as Record<string, unknown>,
       autoSave: true // 自动保存，100ms 防抖
     });
@@ -74,8 +76,6 @@ async function getStore(): Promise<Store> {
 export async function initConfig(): Promise<void> {
   try {
     const storeInstance = await getStore();
-    // 检查是否需要从旧配置迁移
-    await migrateOldConfig();
 
     // 如果 defaultNotesLocation 为空，则设置为 .ytools 目录
     const defaultLocation = await storeInstance.get('defaultNotesLocation');
@@ -86,44 +86,6 @@ export async function initConfig(): Promise<void> {
     }
   } catch {
     // 初始化失败时沿用默认配置
-  }
-}
-
-// 迁移旧配置文件（兼容性处理）
-async function migrateOldConfig(): Promise<void> {
-  try {
-    const storeInstance = await getStore();
-
-    // 检查是否已迁移
-    const migrated = await storeInstance.get<boolean>('_migrated');
-    if (migrated) return;
-
-    // 尝试读取旧的配置文件
-    const { readTextFile, exists, BaseDirectory } = await import('@tauri-apps/plugin-fs');
-
-    const oldConfigExists = await exists('.ytools/config.json', {
-      baseDir: BaseDirectory.Home
-    });
-
-    if (oldConfigExists) {
-      const oldConfigContent = await readTextFile('.ytools/config.json', {
-        baseDir: BaseDirectory.Home
-      });
-      const oldConfig = JSON.parse(oldConfigContent);
-
-      // 迁移字体大小
-      if (oldConfig.font_size) {
-        await storeInstance.set('fontSize', oldConfig.font_size);
-      }
-
-      // 字体字段已迁移
-    }
-
-    // 标记为已迁移
-    await storeInstance.set('_migrated', true);
-    await storeInstance.save();
-  } catch {
-    // 无旧配置时跳过迁移
   }
 }
 
@@ -197,7 +159,6 @@ export async function resetConfig(): Promise<void> {
   await storeInstance.set('theme', DEFAULT_CONFIG.theme);
   await storeInstance.set('shortcuts', DEFAULT_CONFIG.shortcuts);
   await storeInstance.set('launchers', DEFAULT_CONFIG.launchers);
-  await storeInstance.set('_migrated', true); // 保持迁移标记
   await storeInstance.save();
 }
 

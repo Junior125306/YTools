@@ -67,7 +67,7 @@ const saveLastActiveNote = (path: string) => {
 // 加载配置
 async function loadConfig() {
   try {
-    await initConfig(); // 初始化并迁移旧配置
+    await initConfig();
     fontSize.value = await getFontSize();
     fontFamily.value = await getFontFamily();
     lineHeight.value = await getLineHeight();

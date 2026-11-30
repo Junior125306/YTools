@@ -43,10 +43,13 @@ pub fn current_bindings() -> (Shortcut, Shortcut) {
     }
 }
 
-/// 从 plugin-store 读取已保存的快捷键字符串
+/// 从 `~/.ytools/config.json` 读取已保存的快捷键字符串
 pub fn load_shortcut_strings(app: &tauri::AppHandle) -> (String, String) {
     let fallback = (DEFAULT_MAIN.to_string(), DEFAULT_SEARCH.to_string());
-    let Ok(store) = app.store("config.json") else {
+    let Ok(path) = crate::config::config_file_path() else {
+        return fallback;
+    };
+    let Ok(store) = app.store(path) else {
         return fallback;
     };
     match store.get("shortcuts") {

@@ -13,6 +13,12 @@
 - 快捷指令系统
 - 远程桌面快捷方式
 
+## [0.10.1] - 2026-11-30
+
+### Changed
+
+- ♻️ **配置位置**：设置只读写用户目录 `.ytools/config.json`
+
 ## [0.10.0] - 2026-11-30
 
 ### Added
@@ -337,8 +343,9 @@
 
 ---
 
-[Unreleased]: https://github.com/yourusername/ytools/compare/v0.10.0...HEAD
-[0.10.0]: https://github.com/yourusername/ytools/releases/tag/v0.10.0
+[Unreleased]: https://github.com/Junior125306/YTools/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/Junior125306/YTools/releases/tag/v0.10.1
+[0.10.0]: https://github.com/Junior125306/YTools/releases/tag/v0.10.0
 [0.9.0]: https://github.com/yourusername/ytools/releases/tag/v0.9.0
 [0.8.0]: https://github.com/yourusername/ytools/releases/tag/v0.8.0
 [0.7.2]: https://github.com/yourusername/ytools/releases/tag/v0.7.2
