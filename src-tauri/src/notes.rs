@@ -91,30 +91,39 @@ pub fn create_note(name: String, base_dir: String) -> Result<String, String> {
     Ok(file_path.to_string_lossy().to_string())
 }
 
-/// 导入笔记（打开文件选择对话框）
+/// 导入笔记。可一次选择多个 .md / .txt，取消时返回空列表。
 #[tauri::command]
-pub async fn import_note(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn import_note(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let file_path = app
+    let picked = app
         .dialog()
         .file()
         .add_filter("文本文件", &["md", "txt"])
-        .blocking_pick_file();
+        .blocking_pick_files();
 
-    match file_path {
-        Some(path) => {
-            if let Some(path_ref) = path.as_path() {
-                if !is_allowed_note_file(path_ref) {
-                    return Err("仅支持导入 .md 或 .txt 文件".to_string());
-                }
-                Ok(path_ref.to_string_lossy().to_string())
-            } else {
-                Ok(String::new())
-            }
+    let Some(paths) = picked else {
+        return Ok(Vec::new());
+    };
+
+    let mut accepted = Vec::new();
+    let mut rejected = 0;
+    for path in paths {
+        let Some(path_ref) = path.as_path() else {
+            rejected += 1;
+            continue;
+        };
+        if is_allowed_note_file(path_ref) {
+            accepted.push(path_ref.to_string_lossy().to_string());
+        } else {
+            rejected += 1;
         }
-        None => Ok(String::new()),
     }
+
+    if accepted.is_empty() && rejected > 0 {
+        return Err("仅支持导入 .md 或 .txt 文件".to_string());
+    }
+    Ok(accepted)
 }
 
 #[cfg(test)]

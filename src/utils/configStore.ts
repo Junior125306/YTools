@@ -6,12 +6,20 @@ export interface ShortcutsConfig {
   showSearchWindow: string;  // 显示/隐藏搜索窗口
 }
 
-/** 搜索窗口的全局启动项。列表顺序对应 Alt+1 / Alt+2 / Alt+3 */
+/** 启动参数里的路径占位，打开时替换成文件夹或文件路径 */
+export const LAUNCH_PATH_TOKEN = '{path}';
+
+/** 搜索窗口启动项上限，顺序对应 Alt+1 到 Alt+6 */
+export const MAX_LAUNCHERS = 6;
+
+/** 搜索窗口的全局启动项。列表顺序对应 Alt+1 到 Alt+6 */
 export interface LauncherConfig {
   name: string;
   exePath: string;
   /** PNG data URL，读取失败时为空字符串 */
   icon: string;
+  /** 启动参数。含 {path} 时替换成要打开的路径；缺省时只把路径作为唯一参数 */
+  args: string[];
 }
 
 // 配置接口
@@ -25,7 +33,7 @@ export interface AppConfig {
   notes: string[]; // 所有笔记的完整路径列表
   theme: 'light' | 'dark' | 'cyberpunk' | 'system'; // 主题模式
   shortcuts: ShortcutsConfig; // 快捷键配置
-  launchers: LauncherConfig[]; // 搜索窗口的启动程序，最多 3 个
+  launchers: LauncherConfig[]; // 搜索窗口的启动程序，最多 6 个
 }
 
 // 默认快捷键配置
@@ -276,12 +284,15 @@ function normalizeLaunchers(value: unknown): LauncherConfig[] {
     if (seen.has(key)) continue;
     seen.add(key);
     const name = typeof record.name === 'string' ? record.name.trim() : '';
+    const rawArgs = Array.isArray(record.args) ? record.args : [];
+    const args = rawArgs.filter((item): item is string => typeof item === 'string' && item.length > 0);
     result.push({
       name: name || exeStem(record.exePath),
       exePath: record.exePath,
-      icon: typeof record.icon === 'string' ? record.icon : ''
+      icon: typeof record.icon === 'string' ? record.icon : '',
+      args: args.length > 0 ? args : [LAUNCH_PATH_TOKEN]
     });
-    if (result.length >= 3) break;
+    if (result.length >= MAX_LAUNCHERS) break;
   }
   return result;
 }
@@ -293,7 +304,7 @@ export async function getLaunchers(): Promise<LauncherConfig[]> {
   return normalizeLaunchers(launchers);
 }
 
-// 设置启动项，最多保留 3 个
+// 设置启动项，最多保留 6 个
 export async function setLaunchers(launchers: LauncherConfig[]): Promise<void> {
   const storeInstance = await getStore();
   await storeInstance.set('launchers', normalizeLaunchers(launchers));

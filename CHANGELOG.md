@@ -13,6 +13,22 @@
 - 快捷指令系统
 - 远程桌面快捷方式
 
+## [0.10.0] - 2026-11-30
+
+### Added
+
+- ✨ **批量导入笔记**：一次可以选择多个 Markdown 或文本文件加入笔记列表
+- ✨ **拖拽排序**：拖动笔记标签即可调整顺序
+- ✨ **识别本机编辑器**：可从文件夹右键菜单识别 Cursor、IDEA、WebStorm 和 VS Code，并用与右键菜单相同的命令打开
+
+### Changed
+
+- ♻️ **启动项**：最多 6 个，搜索窗口快捷键扩展为 Alt+1 到 Alt+6
+
+### Fixed
+
+- 🐛 **设置未保存内容**：连续添加搜索目录、启动项或修改笔记位置时，不再在保存前被覆盖
+
 ## [0.9.0] - 2026-11-11
 
 ### Added
@@ -321,7 +337,8 @@
 
 ---
 
-[Unreleased]: https://github.com/yourusername/ytools/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/yourusername/ytools/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/yourusername/ytools/releases/tag/v0.10.0
 [0.9.0]: https://github.com/yourusername/ytools/releases/tag/v0.9.0
 [0.8.0]: https://github.com/yourusername/ytools/releases/tag/v0.8.0
 [0.7.2]: https://github.com/yourusername/ytools/releases/tag/v0.7.2

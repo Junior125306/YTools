@@ -91,7 +91,8 @@ async function openWithLauncher(index: number) {
   try {
     await invoke('open_with_launcher', {
       exePath: launcher.exePath,
-      folderPath: hit.path
+      folderPath: hit.path,
+      args: launcher.args ?? []
     })
     await currentWindow.hide().catch(() => {})
     query.value = ''
@@ -107,19 +108,9 @@ async function openWithLauncher(index: number) {
 
 function launcherSlot(event: KeyboardEvent): number | null {
   if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || event.repeat) return null
-  switch (event.code) {
-    case 'Digit1':
-    case 'Numpad1':
-      return 0
-    case 'Digit2':
-    case 'Numpad2':
-      return 1
-    case 'Digit3':
-    case 'Numpad3':
-      return 2
-    default:
-      return null
-  }
+  const matched = /^Digit([1-6])$/.exec(event.code) || /^Numpad([1-6])$/.exec(event.code)
+  if (!matched) return null
+  return Number(matched[1]) - 1
 }
 
 // 文件夹直接打开；文件在资源管理器中选中；快捷方式启动目标

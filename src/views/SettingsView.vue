@@ -31,6 +31,8 @@ import {
   setShortcuts,
   setLaunchers,
   DEFAULT_SHORTCUTS,
+  MAX_LAUNCHERS,
+  LAUNCH_PATH_TOKEN,
   type AppConfig,
   type LauncherConfig,
   type ShortcutsConfig
@@ -100,6 +102,7 @@ const localConfig = ref<AppConfig>({
 // 加载状态
 const isLoading = ref(true)
 const isAddingLauncher = ref(false)
+const isDetectingLaunchers = ref(false)
 
 // 计算显示的路径（实际路径或提示文本）
 const displayPath = computed(() => {
@@ -187,7 +190,7 @@ const errorText = (err: unknown, fallback: string) => {
 
 // 选择 exe，并读取名称、路径和图标
 const addLauncher = async () => {
-  if (isAddingLauncher.value || localConfig.value.launchers.length >= 3) return
+  if (isAddingLauncher.value || localConfig.value.launchers.length >= MAX_LAUNCHERS) return
   isAddingLauncher.value = true
   try {
     const selected = await open({
@@ -208,7 +211,8 @@ const addLauncher = async () => {
     localConfig.value.launchers.push({
       name: info.name,
       exePath: info.exePath,
-      icon: info.icon || ''
+      icon: info.icon || '',
+      args: info.args?.length ? info.args : [LAUNCH_PATH_TOKEN]
     })
     if (!info.icon) {
       message.warning('已添加，但没有读取到图标')
@@ -231,6 +235,55 @@ const moveLauncher = (index: number, delta: number) => {
 
 const removeLauncher = (index: number) => {
   localConfig.value.launchers.splice(index, 1)
+}
+
+const detectLaunchers = async () => {
+  if (isDetectingLaunchers.value) return
+  isDetectingLaunchers.value = true
+  try {
+    const found = await invoke<LauncherConfig[]>('detect_shell_launchers')
+    if (!found.length) {
+      message.warning('没有在文件夹右键菜单里找到 Cursor、IDEA、WebStorm 或 VS Code')
+      return
+    }
+    let added = 0
+    let duplicated = 0
+    let overflow = 0
+    for (const item of found) {
+      if (!item.exePath) continue
+      const exists = localConfig.value.launchers.some(
+        (launcher) => launcherPathKey(launcher.exePath) === launcherPathKey(item.exePath)
+      )
+      if (exists) {
+        duplicated += 1
+        continue
+      }
+      if (localConfig.value.launchers.length >= MAX_LAUNCHERS) {
+        overflow += 1
+        continue
+      }
+      localConfig.value.launchers.push({
+        name: item.name,
+        exePath: item.exePath,
+        icon: item.icon || '',
+        args: item.args?.length ? item.args : [LAUNCH_PATH_TOKEN]
+      })
+      added += 1
+    }
+    if (added > 0 && overflow > 0) {
+      message.success(`已添加 ${added} 个编辑器，另有 ${overflow} 个因超过 ${MAX_LAUNCHERS} 个上限未添加。请保存后生效`)
+    } else if (added > 0) {
+      message.success(`已添加 ${added} 个编辑器，请保存后生效`)
+    } else if (duplicated > 0) {
+      message.info('这些编辑器已在列表中')
+    } else {
+      message.warning('没有可添加的编辑器')
+    }
+  } catch (err) {
+    message.error(errorText(err, '识别编辑器失败'))
+  } finally {
+    isDetectingLaunchers.value = false
+  }
 }
 
 // 选择笔记位置
@@ -350,7 +403,13 @@ const resetShortcut = (key: keyof ShortcutsConfig) => {
 }
 
 // 关闭窗口
+let unlistenFocus: (() => void) | null = null
+let unlistenBlur: (() => void) | null = null
+let reloadOnNextFocus = false
+let focusEpoch = 0
+
 const closeWindow = async () => {
+  reloadOnNextFocus = true
   await currentWindow.hide()
 }
 
@@ -365,15 +424,32 @@ const handleKeydown = (e: KeyboardEvent) => {
 onMounted(async () => {
   await loadSettings()
   document.addEventListener('keydown', handleKeydown)
-  
-  // 监听窗口焦点事件，窗口重新获得焦点时重新加载设置（解决未保存就关闭的问题）
-  currentWindow.listen('tauri://focus', async () => {
+
+  // 文件对话框和切换窗口只会失焦，窗口仍然可见，不能把未保存的修改冲掉。
+  // 只有关闭（隐藏）后再打开，才重新加载已保存的配置。
+  unlistenBlur = await currentWindow.listen('tauri://blur', async () => {
+    const epoch = focusEpoch
+    const visible = await currentWindow.isVisible()
+    if (epoch !== focusEpoch) return
+    if (!visible) {
+      reloadOnNextFocus = true
+    }
+  })
+
+  unlistenFocus = await currentWindow.listen('tauri://focus', async () => {
+    focusEpoch += 1
+    if (!reloadOnNextFocus) return
+    reloadOnNextFocus = false
     await loadSettings()
   })
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
+  unlistenFocus?.()
+  unlistenBlur?.()
+  unlistenFocus = null
+  unlistenBlur = null
 })
 </script>
 
@@ -610,7 +686,7 @@ onUnmounted(() => {
         <NDivider title-placement="left" :class="{ 'cyberpunk-divider': isCyberpunk }">启动项</NDivider>
         <div class="launcher-section">
           <NText depth="3" class="launcher-help">
-            最多 3 个。搜索窗口选中文件夹后，按 Alt+1、Alt+2、Alt+3 用对应程序打开。
+            最多 {{ MAX_LAUNCHERS }} 个。搜索窗口选中文件夹后，按 Alt+1 到 Alt+{{ MAX_LAUNCHERS }} 用对应程序打开。可从文件夹右键菜单识别 Cursor、IDEA、WebStorm 和 VS Code。
           </NText>
           <div
             v-for="(launcher, index) in localConfig.launchers"
@@ -655,9 +731,17 @@ onUnmounted(() => {
             尚未添加启动项
           </NText>
           <NButton
+            block
+            secondary
+            :loading="isDetectingLaunchers"
+            @click="detectLaunchers"
+          >
+            识别本机编辑器
+          </NButton>
+          <NButton
             dashed
             block
-            :disabled="localConfig.launchers.length >= 3"
+            :disabled="localConfig.launchers.length >= MAX_LAUNCHERS"
             :loading="isAddingLauncher"
             @click="addLauncher"
           >

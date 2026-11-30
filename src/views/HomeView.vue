@@ -6,7 +6,7 @@ import { NTabs, NTabPane, NButton, NIcon, NSpace, NText, useThemeVars } from 'na
 import { AddOutline, FolderOpenOutline, SettingsOutline } from '@vicons/ionicons5';
 import TextEditor from '../components/TextEditor.vue';
 import InputDialog from '../components/InputDialog.vue';
-import { initConfig, getFontSize, setFontSize, getFontFamily, getLineHeight, getNotes, addNote, removeNote, getDefaultNotesLocation } from '../utils/configStore';
+import { initConfig, getFontSize, setFontSize, getFontFamily, getLineHeight, getNotes, setNotes, addNote, removeNote, getDefaultNotesLocation } from '../utils/configStore';
 import { showError, showInfo, showWarning, showConfirm } from '../utils/dialogHelper';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useTheme } from '../composables/useTheme';
@@ -42,6 +42,7 @@ let autoSaveTimer: number | null = null;
 let isInitialLoad = true; // 标记是否是初始加载
 const editorRef = ref<InstanceType<typeof TextEditor> | null>(null);
 const showCreateDialog = ref(false);
+const draggingNote = ref('');
 const fontSize = ref<number>(16); // 字体大小，默认 16px
 const fontFamily = ref<string>("Consolas, 'Courier New', monospace"); // 字体族
 const lineHeight = ref<number>(1.6); // 行高
@@ -212,29 +213,83 @@ function handleCreateCancel() {
   showCreateDialog.value = false;
 }
 
-// 导入笔记
+// 导入笔记，可一次选择多个 md / txt
 async function importNote() {
   try {
-    const filePath = await invoke<string>('import_note');
-    
-    if (!filePath) return; // 用户取消
-    
-    // 检查是否已存在
+    const filePaths = await invoke<string[]>('import_note');
+    if (!filePaths || filePaths.length === 0) return;
+
     const existing = await getNotes();
-    if (existing.includes(filePath)) {
-      await showWarning('该文件已在笔记列表中');
-      switchNote(filePath);
+    const seen = new Set(existing);
+    const added: string[] = [];
+    let skipped = 0;
+    for (const filePath of filePaths) {
+      if (seen.has(filePath)) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(filePath);
+      added.push(filePath);
+    }
+
+    if (added.length === 0) {
+      await showWarning('所选文件已在笔记列表中');
+      switchNote(filePaths[0]);
       return;
     }
-    
-    // 添加到配置
-    await addNote(filePath);
-    await loadNotes();
-    switchNote(filePath);
-    
-    await showInfo('笔记已导入');
+
+    await setNotes([...existing, ...added]);
+    notes.value = [...existing, ...added];
+    switchNote(added[0]);
+
+    if (skipped > 0) {
+      await showInfo(`已添加 ${added.length} 个笔记，跳过 ${skipped} 个已存在的`);
+    } else if (added.length === 1) {
+      await showInfo('笔记已导入');
+    } else {
+      await showInfo(`已添加 ${added.length} 个笔记`);
+    }
   } catch {
     await showError('导入笔记失败');
+  }
+}
+
+function onNoteDragStart(path: string, event: DragEvent) {
+  draggingNote.value = path;
+  event.dataTransfer?.setData('text/plain', path);
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+  }
+}
+
+function onNoteDragOver(event: DragEvent) {
+  event.preventDefault();
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'move';
+  }
+}
+
+async function onNoteDrop(targetPath: string, event: DragEvent) {
+  event.preventDefault();
+  const source = draggingNote.value || event.dataTransfer?.getData('text/plain') || '';
+  draggingNote.value = '';
+  if (!source || source === targetPath) return;
+
+  const list = notes.value.slice();
+  const from = list.indexOf(source);
+  const to = list.indexOf(targetPath);
+  if (from < 0 || to < 0) return;
+
+  const moved = list.splice(from, 1)[0];
+  if (!moved) return;
+  list.splice(to, 0, moved);
+  const previous = notes.value;
+  notes.value = list;
+  try {
+    await setNotes(list);
+  } catch {
+    notes.value = previous;
+    await showError('保存笔记顺序失败');
   }
 }
 
@@ -438,8 +493,19 @@ onUnmounted(() => {
         v-for="notePath in notes"
         :key="notePath"
         :name="notePath"
-        :tab="getFileName(notePath)"
-      ></NTabPane>
+      >
+        <template #tab>
+          <span
+            class="note-tab-label"
+            draggable="true"
+            title="拖拽调整顺序"
+            @dragstart="onNoteDragStart(notePath, $event)"
+            @dragover="onNoteDragOver"
+            @drop="onNoteDrop(notePath, $event)"
+            @dragend="draggingNote = ''"
+          >{{ getFileName(notePath) }}</span>
+        </template>
+      </NTabPane>
 
       <!-- Tab 尾部插槽：其他操作按钮 -->
       <template #suffix>
@@ -567,6 +633,16 @@ onUnmounted(() => {
 
 .note-tabs :deep(.n-tabs-tab) {
   -webkit-app-region: no-drag;
+}
+
+.note-tab-label {
+  -webkit-app-region: no-drag;
+  cursor: grab;
+  user-select: none;
+}
+
+.note-tab-label:active {
+  cursor: grabbing;
 }
 
 /* 新增按钮可点击并加宽 */

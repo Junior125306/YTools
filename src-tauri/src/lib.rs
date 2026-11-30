@@ -13,7 +13,7 @@ mod search;
 mod shortcuts;
 mod system;
 
-pub use launcher::{inspect_launcher, open_with_launcher};
+pub use launcher::{detect_shell_launchers, inspect_launcher, open_with_launcher};
 pub use notes::{create_note, import_note, read_note, save_note};
 pub use search::search_workspaces;
 pub use shortcuts::update_global_shortcuts;
@@ -41,6 +41,7 @@ pub fn run() {
             open_shortcut,
             inspect_launcher,
             open_with_launcher,
+            detect_shell_launchers,
             update_global_shortcuts
         ])
         .setup(|app| {

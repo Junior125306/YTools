@@ -3,6 +3,9 @@
 use serde::Serialize;
 use std::path::Path;
 
+/// 启动参数中的路径占位，打开时替换成文件夹或文件路径
+const PATH_TOKEN: &str = "{path}";
+
 /// 设置页展示、搜索窗口启动用的程序信息
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +13,8 @@ pub struct LauncherInfo {
     pub name: String,
     pub exe_path: String,
     pub icon: String,
+    /// 右键菜单里的参数。空列表表示只把路径作为唯一参数
+    pub args: Vec<String>,
 }
 
 /// 读取程序名称、路径和图标。图标失败时仍返回程序信息，icon 为空字符串。
@@ -23,17 +28,23 @@ pub fn inspect_launcher(path: String) -> Result<LauncherInfo, String> {
         name,
         exe_path: path,
         icon,
+        args: vec![PATH_TOKEN.to_string()],
     })
 }
 
-/// 用 exe 打开目录或文件。路径作为第一个参数传给程序。
+/// 用程序打开目录或文件。args 为空时只把路径作为唯一参数。
 #[tauri::command]
-pub fn open_with_launcher(exe_path: String, folder_path: String) -> Result<(), String> {
-    validate_program(&exe_path)?;
+pub fn open_with_launcher(
+    exe_path: String,
+    folder_path: String,
+    args: Option<Vec<String>>,
+) -> Result<(), String> {
+    validate_existing_program(&exe_path)?;
     crate::system::validate_existing_path(&folder_path)?;
 
+    let expanded = expand_launch_args(args.as_deref().unwrap_or(&[]), &folder_path);
     std::process::Command::new(&exe_path)
-        .arg(&folder_path)
+        .args(&expanded)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -42,7 +53,13 @@ pub fn open_with_launcher(exe_path: String, folder_path: String) -> Result<(), S
     Ok(())
 }
 
-fn validate_program(path: &str) -> Result<(), String> {
+/// 从文件夹右键菜单识别 Cursor、IDEA、WebStorm、VS Code。
+#[tauri::command]
+pub fn detect_shell_launchers() -> Vec<LauncherInfo> {
+    detect_shell_launchers_impl()
+}
+
+fn validate_existing_program(path: &str) -> Result<(), String> {
     let program = Path::new(path);
     if crate::system::has_parent_dir(program) {
         return Err("不允许的程序路径".to_string());
@@ -50,9 +67,14 @@ fn validate_program(path: &str) -> Result<(), String> {
     if !program.is_file() {
         return Err(format!("程序不存在: {path}"));
     }
+    Ok(())
+}
+
+fn validate_program(path: &str) -> Result<(), String> {
+    validate_existing_program(path)?;
     #[cfg(windows)]
     {
-        let extension = program
+        let extension = Path::new(path)
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or("");
@@ -61,6 +83,164 @@ fn validate_program(path: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum EditorKind {
+    Cursor,
+    Idea,
+    WebStorm,
+    VsCode,
+}
+
+struct ParsedShellLaunch {
+    program: String,
+    args: Vec<String>,
+    icon_exe: String,
+    menu: String,
+}
+
+/// 按 CommandLineToArgvW 的规则拆开命令行。
+fn split_command_line(command: &str) -> Vec<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut args = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        while index < chars.len() && is_command_whitespace(chars[index]) {
+            index += 1;
+        }
+        if index >= chars.len() {
+            break;
+        }
+
+        let mut current = String::new();
+        let mut in_quotes = false;
+        while index < chars.len() {
+            let mut slashes = 0;
+            while index < chars.len() && chars[index] == '\\' {
+                slashes += 1;
+                index += 1;
+            }
+            if index < chars.len() && chars[index] == '"' {
+                current.push_str(&"\\".repeat(slashes / 2));
+                if slashes % 2 == 0 {
+                    if in_quotes && index + 1 < chars.len() && chars[index + 1] == '"' {
+                        current.push('"');
+                        index += 2;
+                    } else {
+                        in_quotes = !in_quotes;
+                        index += 1;
+                    }
+                } else {
+                    current.push('"');
+                    index += 1;
+                }
+                continue;
+            }
+
+            current.push_str(&"\\".repeat(slashes));
+            if index >= chars.len() {
+                break;
+            }
+            if !in_quotes && is_command_whitespace(chars[index]) {
+                break;
+            }
+            current.push(chars[index]);
+            index += 1;
+        }
+        args.push(current);
+    }
+    args
+}
+
+fn is_command_whitespace(ch: char) -> bool {
+    ch == ' ' || ch == '\t'
+}
+
+/// 把 %1、%V、%L、%* 换成路径占位。%1 后面紧跟数字时不替换，避免误伤 %10。
+fn replace_shell_placeholders(arg: &str) -> String {
+    let chars: Vec<char> = arg.chars().collect();
+    let mut output = String::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '%' && index + 1 < chars.len() {
+            let marker = chars[index + 1].to_ascii_lowercase();
+            let is_token = matches!(marker, '1' | 'v' | 'l' | '*');
+            if is_token {
+                let next = chars.get(index + 2).copied();
+                let boundary = match marker {
+                    '1' => next.map(|ch| !ch.is_ascii_digit()).unwrap_or(true),
+                    _ => next.map(|ch| !ch.is_ascii_alphanumeric()).unwrap_or(true),
+                };
+                if boundary {
+                    output.push_str(PATH_TOKEN);
+                    index += 2;
+                    continue;
+                }
+            }
+        }
+        output.push(chars[index]);
+        index += 1;
+    }
+    output
+}
+
+fn expand_launch_args(args: &[String], folder: &str) -> Vec<String> {
+    if args.is_empty() {
+        return vec![folder.to_string()];
+    }
+    args.iter()
+        .map(|arg| arg.replace(PATH_TOKEN, folder))
+        .collect()
+}
+
+fn file_name_lower(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn menu_matches_vscode(key: &str, menu: &str) -> bool {
+    let blob = format!("{key}\n{menu}").to_ascii_lowercase();
+    blob.contains("vscode")
+        || blob.contains("vs code")
+        || blob.contains("visual studio code")
+}
+
+fn editor_kind(key: &str, menu: &str, path: &str) -> Option<EditorKind> {
+    match file_name_lower(path).as_str() {
+        "cursor.exe" => Some(EditorKind::Cursor),
+        "idea64.exe" => Some(EditorKind::Idea),
+        "webstorm64.exe" => Some(EditorKind::WebStorm),
+        "code.exe" if menu_matches_vscode(key, menu) => Some(EditorKind::VsCode),
+        _ => None,
+    }
+}
+
+/// 从右键菜单命令解析出要启动的程序和参数。无法识别时返回 None。
+fn parse_shell_launch(key: &str, menu: &str, command: &str) -> Option<ParsedShellLaunch> {
+    let parts = split_command_line(command.trim());
+    if parts.is_empty() || parts[0].is_empty() {
+        return None;
+    }
+    let icon_exe = parts
+        .iter()
+        .find(|part| editor_kind(key, menu, part).is_some())?
+        .clone();
+    let mut args: Vec<String> = parts[1..]
+        .iter()
+        .map(|arg| replace_shell_placeholders(arg))
+        .collect();
+    if !args.iter().any(|arg| arg.contains(PATH_TOKEN)) {
+        args.push(PATH_TOKEN.to_string());
+    }
+    Some(ParsedShellLaunch {
+        program: parts[0].clone(),
+        args,
+        icon_exe,
+        menu: menu.to_string(),
+    })
 }
 
 fn file_stem_name(path: &Path) -> String {
@@ -691,9 +871,129 @@ extern "system" {
     fn CoUninitialize();
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn ExpandEnvironmentStringsW(src: *const u16, dst: *mut u16, size: u32) -> u32;
+}
+
+#[cfg(not(windows))]
+fn detect_shell_launchers_impl() -> Vec<LauncherInfo> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn detect_shell_launchers_impl() -> Vec<LauncherInfo> {
+    use std::collections::HashSet;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    collect_shell_launchers(&hkcu, r"Software\Classes\Directory\shell", &mut found, &mut seen);
+    collect_shell_launchers(&hklm, r"SOFTWARE\Classes\Directory\shell", &mut found, &mut seen);
+    collect_shell_launchers(
+        &hklm,
+        r"SOFTWARE\WOW6432Node\Classes\Directory\shell",
+        &mut found,
+        &mut seen,
+    );
+    found
+}
+
+#[cfg(windows)]
+fn collect_shell_launchers(
+    root: &winreg::RegKey,
+    path: &str,
+    found: &mut Vec<LauncherInfo>,
+    seen: &mut std::collections::HashSet<EditorKind>,
+) {
+    let Ok(shell) = root.open_subkey(path) else {
+        return;
+    };
+    let names: Vec<String> = shell.enum_keys().filter_map(|item| item.ok()).collect();
+    for key_name in names {
+        let Ok(verb) = shell.open_subkey(&key_name) else {
+            continue;
+        };
+        let menu = verb.get_value::<String, _>("").unwrap_or_default();
+        let Ok(command_key) = verb.open_subkey("command") else {
+            continue;
+        };
+        let Ok(command) = command_key.get_value::<String, _>("") else {
+            continue;
+        };
+        let Some(parsed) = parse_shell_launch(&key_name, &menu, &command) else {
+            continue;
+        };
+        let Some(kind) = editor_kind(&key_name, &menu, &parsed.icon_exe) else {
+            continue;
+        };
+        if !seen.insert(kind) {
+            continue;
+        }
+
+        let program = expand_env(&parsed.program);
+        let program_path = Path::new(&program);
+        if crate::system::has_parent_dir(program_path) || !program_path.is_file() {
+            seen.remove(&kind);
+            continue;
+        }
+
+        let icon_exe = expand_env(&parsed.icon_exe);
+        let icon_path = Path::new(&icon_exe);
+        let name = shell_display_name(&parsed.menu, icon_path);
+        let icon = read_icon_data_url(icon_path).unwrap_or_default();
+        found.push(LauncherInfo {
+            name,
+            exe_path: program,
+            icon,
+            args: parsed.args,
+        });
+    }
+}
+
+#[cfg(windows)]
+fn shell_display_name(menu: &str, icon_exe: &Path) -> String {
+    let trimmed = menu.trim();
+    if !trimmed.is_empty() && !trimmed.starts_with('@') {
+        return trimmed.to_string();
+    }
+    read_product_name(icon_exe).unwrap_or_else(|| file_stem_name(icon_exe))
+}
+
+#[cfg(windows)]
+fn expand_env(value: &str) -> String {
+    if !value.contains('%') {
+        return value.to_string();
+    }
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut buffer = vec![0u16; 32768];
+    let written = unsafe {
+        ExpandEnvironmentStringsW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
+    };
+    if written == 0 || written as usize > buffer.len() {
+        return value.to_string();
+    }
+    let end = (written as usize).saturating_sub(1);
+    std::ffi::OsString::from_wide(&buffer[..end])
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{apply_and_mask, convert_bgra, encode_png, validate_program};
+    use super::{
+        apply_and_mask, convert_bgra, encode_png, expand_launch_args, parse_shell_launch,
+        split_command_line, validate_program,
+    };
 
     #[test]
     fn zero_alpha_becomes_opaque_and_swaps_channels() {
@@ -733,6 +1033,93 @@ mod tests {
     fn encode_one_pixel_png() {
         let bytes = encode_png(1, 1, &[1, 2, 3, 255]).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn split_quoted_program_keeps_spaces_and_backslashes() {
+        let parts = split_command_line(r#""C:\Program Files\cursor\Cursor.exe" "%V""#);
+        assert_eq!(
+            parts,
+            vec![
+                r"C:\Program Files\cursor\Cursor.exe".to_string(),
+                "%V".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn idea_command_keeps_extra_args_and_path_token() {
+        let parsed = parse_shell_launch(
+            "IntelliJ IDEA",
+            "Open Folder as IntelliJ IDEA Project",
+            r#""C:\Program Files\JetBrains\IntelliJ IDEA\bin\idea64.exe" nosplash "%1""#,
+        )
+        .expect("应识别 IDEA");
+        assert!(parsed.program.ends_with(r"idea64.exe"));
+        assert_eq!(
+            parsed.args,
+            vec!["nosplash".to_string(), "{path}".to_string()]
+        );
+    }
+
+    #[test]
+    fn cursor_command_uses_path_token() {
+        let parsed = parse_shell_launch(
+            "Cursor",
+            "通过 Cursor 打开",
+            r#""C:\Users\me\AppData\Local\Programs\cursor\Cursor.exe" "%v""#,
+        )
+        .expect("应识别 Cursor");
+        assert_eq!(parsed.args, vec!["{path}".to_string()]);
+        assert_eq!(parsed.menu, "通过 Cursor 打开");
+    }
+
+    #[test]
+    fn webstorm_command_is_recognized() {
+        let parsed = parse_shell_launch(
+            "WebStorm",
+            "Open Folder as WebStorm Project",
+            r#""C:\JetBrains\WebStorm\bin\webstorm64.exe" "%L""#,
+        )
+        .expect("应识别 WebStorm");
+        assert!(parsed.icon_exe.ends_with("webstorm64.exe"));
+        assert_eq!(parsed.args, vec!["{path}".to_string()]);
+    }
+
+    #[test]
+    fn vscode_needs_menu_or_key_name() {
+        let command = r#""C:\Apps\Microsoft VS Code\Code.exe" "%V""#;
+        assert!(parse_shell_launch("VSCode", "Open with Code", command).is_some());
+        assert!(parse_shell_launch("random", "Open with Code", command).is_none());
+    }
+
+    #[test]
+    fn visual_studio_devenv_is_not_vscode() {
+        let command = r#""C:\Program Files\Microsoft Visual Studio\devenv.exe" "%1""#;
+        assert!(parse_shell_launch("Visual Studio", "Open with Visual Studio", command).is_none());
+    }
+
+    #[test]
+    fn command_without_placeholder_still_receives_path() {
+        let parsed = parse_shell_launch("Cursor", "Cursor", r#""C:\cursor\Cursor.exe""#).unwrap();
+        assert_eq!(parsed.args, vec!["{path}".to_string()]);
+    }
+
+    #[test]
+    fn expand_empty_args_passes_folder_only() {
+        assert_eq!(
+            expand_launch_args(&[], r"D:\work"),
+            vec![r"D:\work".to_string()]
+        );
+    }
+
+    #[test]
+    fn expand_replaces_path_token_and_keeps_other_args() {
+        let args = expand_launch_args(
+            &["nosplash".to_string(), "{path}".to_string()],
+            r"D:\work",
+        );
+        assert_eq!(args, vec!["nosplash".to_string(), r"D:\work".to_string()]);
     }
 
     #[test]
@@ -780,6 +1167,7 @@ mod tests {
         let info = inspect_launcher(path.to_string()).expect("读取记事本信息");
         assert!(!info.name.trim().is_empty());
         assert!(info.exe_path.eq_ignore_ascii_case(path));
+        assert_eq!(info.args, vec!["{path}".to_string()]);
         let encoded = info
             .icon
             .strip_prefix("data:image/png;base64,")

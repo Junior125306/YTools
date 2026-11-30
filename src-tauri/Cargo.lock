@@ -5249,7 +5249,7 @@ dependencies = [
 
 [[package]]
 name = "ytools"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "dirs 5.0.1",
  "pinyin",
@@ -5265,6 +5265,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-store",
  "tempfile",
+ "winreg 0.55.0",
 ]
 
 [[package]]
